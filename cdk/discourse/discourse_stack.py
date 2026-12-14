@@ -30,7 +30,7 @@ else:
         template_version = "CICD"
 
 AMI_ID="ami-032471e470adfb9d4" # ordinary-experts-patterns-discourse-1.4.2-20260730-0611 (dev, for taskcat CI)
-NEXT_RELEASE_PREFIX="v142"
+NEXT_RELEASE_PREFIX="v150"
 
 class DiscourseStack(Stack):
 
