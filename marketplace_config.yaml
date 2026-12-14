@@ -68,3 +68,8 @@ delivery_option:
   # Version-pinned; update when bumping TEMPLATE_VERSION.
   # After `make publish-diagram TEMPLATE_VERSION=<v>`, this URL will be valid.
   architecture_diagram_url: "https://ordinary-experts-aws-marketplace-pattern-artifacts.s3.amazonaws.com/discourse/1.4.2/diagram.png"
+
+# Repricing — consumed by scripts/marketplace_reprice.py in utilities 1.10.0+.
+# All UsageBasedPricingTerm dimensions in the offer will be set to this value.
+# Quote the value to keep it as a string (the API rejects floats).
+flat_price: "0.02"

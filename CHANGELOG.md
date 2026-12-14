@@ -1,5 +1,7 @@
 # Unreleased
 
+* Flatten Marketplace pricing to $0.02/hr across all instance dimensions
+
 # 1.4.2
 
 * Upgrade Discourse to v2026.7.0 (was v2026.6.0)
