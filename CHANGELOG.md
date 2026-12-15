@@ -1,5 +1,7 @@
 # Unreleased
 
+# 1.5.0
+
 * Upgrade Discourse to v2026.7.7 (was v2026.7.0), the latest patch of the v2026.7 extended-support release (supported until 2027-03-30). `discourse/base:2.0.20260726-0220` is unchanged.
 * Upgrade oe-patterns-cdk-common 4.5.2 -> 4.7.0: Aurora PostgreSQL 15.13 -> 15.19 (15.13 reaches end of standard support 2026-12-31). The stack update upgrades the cluster in place; the database is offline for a few minutes, so run it in a maintenance window.
 * devenv 2.8.6 -> 2.8.7
