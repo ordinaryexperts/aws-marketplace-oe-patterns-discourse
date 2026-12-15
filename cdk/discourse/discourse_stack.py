@@ -29,8 +29,8 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-065a8c06d8196e330" # ordinary-experts-patterns-discourse-1.4.2-20260730-0824 (prod, for marketplace submission)
-NEXT_RELEASE_PREFIX="v142"
+AMI_ID="ami-0f5f5df96363fffe6" # ordinary-experts-patterns-discourse-1.5.0-20261214-1025
+NEXT_RELEASE_PREFIX="v150"
 
 class DiscourseStack(Stack):
 
