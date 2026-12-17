@@ -54,6 +54,9 @@ export DISCOURSE_SMTP_PASSWORD=$(cat /opt/oe/patterns/instance-secret.json | jq 
 export ACCESS_KEY_ID=$(cat /opt/oe/patterns/instance-secret.json | jq -r .access_key_id)
 export SECRET_ACCESS_KEY=$(cat /opt/oe/patterns/instance-secret.json | jq -r .secret_access_key)
 
+# sets REDIS_HOST / REDIS_PORT; the unquoted heredoc below expands them at boot
+# REDIS_ENDPOINT_WAIT
+
 cat <<EOF > /var/discourse/containers/app.yml
 templates:
   - "templates/web.template.yml"
@@ -119,7 +122,7 @@ env:
   DISCOURSE_SMTP_DOMAIN: ${HostedZoneName}
   DISCOURSE_NOTIFICATION_EMAIL: no-reply@${HostedZoneName}
 
-  DISCOURSE_REDIS_HOST: ${RedisHost}
+  DISCOURSE_REDIS_HOST: $REDIS_HOST
 
   ## The http or https CDN address for this Discourse instance (configured to pull)
   ## see https://meta.discourse.org/t/14857 for details

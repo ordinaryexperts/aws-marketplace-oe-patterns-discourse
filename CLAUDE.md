@@ -110,6 +110,7 @@ This downloads `common.mk` from the aws-marketplace-utilities repository, which 
 - `make cdk-bootstrap` - Bootstrap CDK in the AWS account
 
 ### Testing
+- `make test-unit` - Run the CDK unit tests (`cdk/tests/unit`)
 - `make test-main` - Run main integration test with taskcat (deploys actual stack)
 - `make test-all` - Run all integration tests
 
@@ -159,6 +160,7 @@ EC2 instances run `cdk/discourse/user_data.sh` on boot, which:
 - Retrieves secrets from Secrets Manager
 - Mounts EFS for shared storage
 - Creates self-signed SSL certificate for internal use
+- Looks up the Redis endpoint with `describe-cache-clusters` (the `# REDIS_ENDPOINT_WAIT` placeholder, replaced at synth by cdk-common's `redis.wait_for_endpoint_user_data()`), then writes `DISCOURSE_REDIS_HOST: $REDIS_HOST` into `app.yml`. Don't pass `RedisEndpoint.Address` through `user_data_variables`: CloudFormation releases dependents of a CacheCluster before it has an endpoint, so the GetAtt can resolve empty (fixed in 1.5.1).
 - Configures Discourse with environment variables
 - Runs plugin installation commands
 - Starts Discourse services
@@ -207,12 +209,12 @@ Tests run on:
 
 ### Python CDK Dependencies
 Defined in `cdk/requirements.txt`:
-- `aws-cdk-lib==2.120.0`
+- `aws-cdk-lib==2.225.0`
 - `constructs>=10.0.0,<11.0.0`
-- `oe-patterns-cdk-common@4.2.4` (from GitHub)
+- `oe-patterns-cdk-common@4.8.0` (from GitHub)
 
 ### Docker Base Image
-`ordinaryexperts/aws-marketplace-patterns-devenv:2.8.6`
+`ordinaryexperts/aws-marketplace-patterns-devenv:2.8.7`
 
 ## Files to Update When Releasing
 

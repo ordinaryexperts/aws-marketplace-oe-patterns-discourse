@@ -1,5 +1,13 @@
 # Unreleased
 
+# 1.5.1
+
+* Fix: a new stack could intermittently fail on first boot (Discourse could not reach Redis, so `./launcher bootstrap app` failed and the site returned HTTP 502, or the stack rolled back). The Redis address was sometimes passed to the instance before the Redis cluster had one. The instance now looks up the Redis endpoint when it boots and waits up to 5 minutes for the cluster to be available.
+* The instance role can now read its own Redis cluster's details (`elasticache:DescribeCacheClusters`, scoped to that cluster).
+* The Auto Scaling group's signal timeout is now 35 minutes (was 30) to cover the Redis wait.
+* Upgrade oe-patterns-cdk-common 4.7.0 -> 4.8.0
+* Bump versioned AMI parameter to `AsgAmiIdv151`
+
 # 1.5.0
 
 * Upgrade Discourse to v2026.7.7 (was v2026.7.0), the latest patch of the v2026.7 extended-support release (supported until 2027-03-30). `discourse/base:2.0.20260726-0220` is unchanged.
