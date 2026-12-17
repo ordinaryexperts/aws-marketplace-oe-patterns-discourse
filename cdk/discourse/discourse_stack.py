@@ -30,7 +30,7 @@ else:
         template_version = "CICD"
 
 AMI_ID="ami-0d6b0de0ab8152c8c" # ordinary-experts-patterns-discourse-1.5.0-20261214-0303 (dev AMI)
-NEXT_RELEASE_PREFIX="v150"
+NEXT_RELEASE_PREFIX="v151"
 
 class DiscourseStack(Stack):
 
@@ -96,13 +96,19 @@ class DiscourseStack(Stack):
 
         with open("discourse/user_data.sh") as f:
             user_data = f.read()
+        # look the Redis endpoint up at boot: the GetAtt can resolve empty because
+        # CloudFormation releases dependents of a CacheCluster before it has an endpoint
+        if user_data.count("# REDIS_ENDPOINT_WAIT\n") != 1:
+            raise ValueError("discourse/user_data.sh must contain exactly one '# REDIS_ENDPOINT_WAIT' line")
+        user_data = user_data.replace("# REDIS_ENDPOINT_WAIT\n", redis.wait_for_endpoint_user_data())
         asg = Asg(
             self,
             "Asg",
+            additional_iam_role_policies=[redis.describe_policy()],
             ami_id=AMI_ID,
             ami_id_param_name_suffix=NEXT_RELEASE_PREFIX,
             secret_arns=[db_secret.secret_arn(), ses.secret_arn()],
-            create_and_update_timeout_minutes = 30,
+            create_and_update_timeout_minutes = 35, # 30 for the Discourse bootstrap + 5 for the Redis endpoint wait
             default_instance_type = "t3.xlarge",
             use_graviton = False,
             user_data_contents = user_data,
@@ -113,8 +119,7 @@ class DiscourseStack(Stack):
                 "HostedZoneName": dns.route_53_hosted_zone_name_param.value_as_string,
                 "Hostname": dns.hostname(),
                 "InstanceSecretArn": ses.secret_arn(),
-                "PluginCommandsList": self.plugin_commands_list_param.value_as_string,
-                "RedisHost": redis.elasticache_cluster.attr_redis_endpoint_address
+                "PluginCommandsList": self.plugin_commands_list_param.value_as_string
             },
             vpc = vpc
         )
