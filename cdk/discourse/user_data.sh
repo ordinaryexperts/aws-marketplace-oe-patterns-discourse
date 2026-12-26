@@ -94,7 +94,7 @@ params:
   #db_work_mem: "40MB"
 
   ## Which Git revision should this container use? (default: latest)
-  version: v2026.7.7
+  version: v2026.7.8
 
 env:
   LC_ALL: en_US.UTF-8
