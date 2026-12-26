@@ -209,3 +209,11 @@ def test_app_yml_secret_values_are_yaml_safe_json_strings(template):
         "DISCOURSE_SMTP_PASSWORD: $DISCOURSE_SMTP_PASSWORD\n",
     ):
         assert entry in user_data
+
+
+def test_system_log_group_keeps_events_90_days(template):
+    # the system log group holds cloud-init output; cdk-common 4.9.0 cut its
+    # retention from 731 to 90 days. The app log group stays at 731.
+    log_groups = template.find_resources("AWS::Logs::LogGroup")
+    assert log_groups["AsgSystemLogGroup"]["Properties"]["RetentionInDays"] == 90
+    assert log_groups["AsgAppLogGroup"]["Properties"]["RetentionInDays"] == 731
