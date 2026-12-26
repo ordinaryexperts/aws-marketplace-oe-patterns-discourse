@@ -1,4 +1,7 @@
+import fnmatch
 import json
+import re
+from pathlib import Path
 
 import aws_cdk as core
 import aws_cdk.assertions as assertions
@@ -104,3 +107,113 @@ def test_launch_template_depends_on_db_and_redis_completing_first(template):
     # Not sufficient on its own for Redis: CloudFormation releases dependents of
     # a CacheCluster before it has an endpoint. The boot-time lookup covers that.
     assert "RedisCluster" in depends_on
+
+
+# --- credential leak into CloudWatch Logs (fixed in 1.5.2) ---
+#
+# `./launcher start` runs `set -x` before its `docker run`, which prints every
+# app.yml env entry (DB password, S3 keys, SMTP credentials). User data output
+# lands in /var/log/cloud-init-output.log, which the CloudWatch agent ships to
+# the system log group.
+
+LAUNCHER_START_LOG = "/var/log/discourse-launcher-start.log"
+PACKER_APPINSTALL = Path(__file__).resolve().parents[3] / "packer" / "ubuntu_2404_appinstall.sh"
+
+
+def _cloudwatch_agent_file_paths():
+    script = PACKER_APPINSTALL.read_text()
+    config = re.search(
+        r"cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json\n(.*?)\nEOF\n",
+        script,
+        re.S,
+    ).group(1)
+    config = json.loads(config.replace("\\$", "$"))
+    return [f["file_path"] for f in config["logs"]["logs_collected"]["files"]["collect_list"]]
+
+
+def test_launcher_start_output_goes_to_local_log_not_cloud_init_output(template):
+    user_data, _ = _launch_template_user_data_sub(template)
+    assert f"LAUNCHER_START_LOG={LAUNCHER_START_LOG}\n" in user_data
+    launcher_start_lines = [
+        line for line in user_data.splitlines()
+        if "launcher start" in line and not line.lstrip().startswith("#") and not line.lstrip().startswith("echo ")
+    ]
+    # both stdout and stderr (the `set -x` trace) must be redirected
+    assert launcher_start_lines == ['./launcher start app >> "$LAUNCHER_START_LOG" 2>&1']
+
+
+def test_launcher_start_log_is_root_only_before_launcher_runs(template):
+    user_data, _ = _launch_template_user_data_sub(template)
+    start = user_data.index('./launcher start app >> "$LAUNCHER_START_LOG"')
+    for setup in (
+        '(umask 077; touch "$LAUNCHER_START_LOG")',
+        'chown root:root "$LAUNCHER_START_LOG"',
+        'chmod 600 "$LAUNCHER_START_LOG"',
+    ):
+        assert user_data.index(setup) < start, setup
+
+
+def test_cfn_signal_uses_launcher_start_exit_code(template):
+    user_data, _ = _launch_template_user_data_sub(template)
+    assert './launcher start app >> "$LAUNCHER_START_LOG" 2>&1\nsuccess=$?\n' in user_data
+    assert "cfn-signal --exit-code $success --stack ${AWS::StackName} --resource Asg" in user_data
+
+
+def test_launcher_start_log_is_not_shipped_to_cloudwatch():
+    paths = _cloudwatch_agent_file_paths()
+    assert "/var/log/cloud-init-output.log" in paths  # sanity: the parse found the real list
+    for path in paths:
+        assert not fnmatch.fnmatch(LAUNCHER_START_LOG, path), path
+
+
+def test_secret_files_are_root_only(template):
+    user_data, _ = _launch_template_user_data_sub(template)
+    assert "chmod 700 /opt/oe/patterns\n" in user_data
+    for name in ("db-secret.json", "instance-secret.json"):
+        write = user_data.index(f"| jq -r > /opt/oe/patterns/{name}")
+        umask = user_data.rindex("umask 077", 0, write)
+        # the umask must be in the same subshell, not before an earlier file
+        assert "\n)\n" not in user_data[umask:write], name
+        assert f"chmod 600 /opt/oe/patterns/{name}\n" in user_data
+
+
+def test_app_yml_is_root_only(template):
+    user_data, _ = _launch_template_user_data_sub(template)
+    write = user_data.index("cat <<EOF > /var/discourse/containers/app.yml")
+    assert user_data.rindex("umask 077", 0, write) > user_data.index("instance-secret.json")
+    chmod = user_data.index("chmod 600 /var/discourse/containers/app.yml\n")
+    # after the plugin step's `mv temp.yml app.yml`, which replaces the file
+    assert chmod > user_data.index("mv temp.yml app.yml")
+    assert chmod < user_data.index("./launcher bootstrap app")
+
+
+def test_app_yml_secret_values_are_yaml_safe_json_strings(template):
+    # a secret that parses as a YAML mapping sends the launcher down its
+    # "YAML syntax error" path, which echoes every env entry
+    user_data, _ = _launch_template_user_data_sub(template)
+    for var, key, secret_file in (
+        ("DB_PASSWORD", "password", "db-secret.json"),
+        ("DB_USERNAME", "username", "db-secret.json"),
+        ("DISCOURSE_SMTP_USER_NAME", "access_key_id", "instance-secret.json"),
+        ("DISCOURSE_SMTP_PASSWORD", "smtp_password", "instance-secret.json"),
+        ("ACCESS_KEY_ID", "access_key_id", "instance-secret.json"),
+        ("SECRET_ACCESS_KEY", "secret_access_key", "instance-secret.json"),
+    ):
+        assert f"export {var}=$(jq .{key} /opt/oe/patterns/{secret_file})\n" in user_data
+    for entry in (
+        "DISCOURSE_DB_USERNAME: $DB_USERNAME\n",
+        "DISCOURSE_DB_PASSWORD: $DB_PASSWORD\n",
+        "DISCOURSE_S3_ACCESS_KEY_ID: $ACCESS_KEY_ID\n",
+        "DISCOURSE_S3_SECRET_ACCESS_KEY: $SECRET_ACCESS_KEY\n",
+        "DISCOURSE_SMTP_USER_NAME: $DISCOURSE_SMTP_USER_NAME\n",
+        "DISCOURSE_SMTP_PASSWORD: $DISCOURSE_SMTP_PASSWORD\n",
+    ):
+        assert entry in user_data
+
+
+def test_system_log_group_keeps_events_90_days(template):
+    # the system log group holds cloud-init output; cdk-common 4.9.0 cut its
+    # retention from 731 to 90 days. The app log group stays at 731.
+    log_groups = template.find_resources("AWS::Logs::LogGroup")
+    assert log_groups["AsgSystemLogGroup"]["Properties"]["RetentionInDays"] == 90
+    assert log_groups["AsgAppLogGroup"]["Properties"]["RetentionInDays"] == 731

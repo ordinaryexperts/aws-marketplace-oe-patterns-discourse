@@ -1,5 +1,48 @@
 # Unreleased
 
+# 1.5.2
+
+* Security fix: credentials were written to CloudWatch Logs. On first boot the instance ran `./launcher start app`, which prints its full `docker run` command line (the upstream launcher runs `set -x` first), including every environment entry in `app.yml`. That put these values in plain text in `/var/log/cloud-init-output.log`, which the CloudWatch agent ships to the stack's system log group (`<stack>-AsgSystemLogGroup-*`, log streams named `<instance-id>-/var/log/cloud-init-output.log`, kept for 2 years before this release and retained after stack deletion):
+  * `DISCOURSE_DB_PASSWORD`: the Aurora PostgreSQL master password
+  * `DISCOURSE_S3_ACCESS_KEY_ID` / `DISCOURSE_S3_SECRET_ACCESS_KEY` and `DISCOURSE_SMTP_USER_NAME` / `DISCOURSE_SMTP_PASSWORD`: the stack's instance IAM user access key (S3 assets bucket and SES sending) and its SES SMTP password
+  Every stack launched from earlier versions of this template is affected. Anyone who can read that log group could read these values. See "Remediation for existing deployments" below.
+* The output of `./launcher start app` now goes to `/var/log/discourse-launcher-start.log` on the instance (mode 0600, owned by root, not shipped to CloudWatch Logs). `cloud-init-output.log` gets a one-line status with the launcher's exit code. The `./launcher bootstrap app` output still goes to `cloud-init-output.log`; it contains no credential values (checked on a test deployment).
+* The secret values are now written to `app.yml` as quoted strings, so a value can no longer break the YAML. Before, a value that parsed as a YAML mapping (possible with a custom `DbSecretArn` password) sent the launcher down its "YAML syntax error" path, which prints every environment entry.
+* `/opt/oe/patterns/db-secret.json` and `/opt/oe/patterns/instance-secret.json` were readable by every local user (mode 0644). They are now mode 0600 in a mode 0700 directory, and `/var/discourse/containers/app.yml` is now mode 0600 (it could be left 0644 when `PluginCommandsList` was set; its directory was already root-only).
+* Upgrade oe-patterns-cdk-common 4.8.0 -> 4.9.0: the system log group (`<stack>-AsgSystemLogGroup-*`, which holds `cloud-init-output.log`, syslog and auth.log) now keeps events for 90 days instead of 2 years. On stack update the retention changes in place, and CloudWatch Logs then deletes events older than 90 days. This shortens how long the leaked `cloud-init-output.log` lines from earlier deployments stay in the log group, but you should still delete those streams now (step 4 below). The app log group still keeps events for 2 years.
+* AMI: aws-marketplace-utilities provisioning scripts 1.10.3 -> 1.12.0 (full-upgrade picks up the current Ubuntu kernel, and superseded kernels are purged from the image).
+* Bump versioned AMI parameter to `AsgAmiIdv152`
+
+## Remediation for existing deployments
+
+Do all of these steps for every stack launched from version 1.5.1 or earlier. Updating the template alone does not remove the values that are already in CloudWatch Logs, and it does not change the leaked credentials.
+
+Set these first. If you passed your own `DbSecretArn` parameter, set `DB_SECRET` to that ARN instead.
+
+```
+STACK=<your stack name>
+DB_CLUSTER=$(aws cloudformation describe-stack-resource --stack-name "$STACK" --logical-resource-id DbCluster --query StackResourceDetail.PhysicalResourceId --output text)
+DB_SECRET=$(aws cloudformation describe-stack-resource --stack-name "$STACK" --logical-resource-id DbSecret --query StackResourceDetail.PhysicalResourceId --output text)
+LOG_GROUP=$(aws cloudformation describe-stack-resource --stack-name "$STACK" --logical-resource-id AsgSystemLogGroup --query StackResourceDetail.PhysicalResourceId --output text)
+```
+
+1. Plan a maintenance window. Step 2 makes the running instance unable to open new database connections until the replacement instance from step 3 is in service (about 20-30 minutes while Discourse bootstraps).
+2. Change the database password, in Aurora and in the secret the instance reads:
+   ```
+   NEW_DB_PASSWORD=$(aws secretsmanager get-random-password --exclude-punctuation --password-length 32 --query RandomPassword --output text)
+   aws rds modify-db-cluster --db-cluster-identifier "$DB_CLUSTER" --master-user-password "$NEW_DB_PASSWORD" --apply-immediately
+   aws secretsmanager put-secret-value --secret-id "$DB_SECRET" --secret-string "$(aws secretsmanager get-secret-value --secret-id "$DB_SECRET" --query SecretString --output text | jq -c --arg p "$NEW_DB_PASSWORD" '.password = $p')"
+   unset NEW_DB_PASSWORD
+   ```
+   The template reads the master password from this secret, so the database and the secret stay in step for later stack updates.
+3. Update the stack to the 1.5.2 template and, in the same update, increase `SesInstanceUserAccessKeySerial` by 1 (for example 1 -> 2). This creates a new IAM access key and SMTP password for the instance user, stores them in the `<stack>/instance/credentials` secret, and replaces the instance; the new instance reads the new database password and the new keys. CloudFormation deletes the old access key when the update finishes.
+4. After the update completes and the site is up, delete the `cloud-init-output.log` streams written by the old instances (the new instance's stream has no credentials; deleting it too only removes boot output):
+   ```
+   aws logs describe-log-streams --log-group-name "$LOG_GROUP" --query "logStreams[?ends_with(logStreamName, '-/var/log/cloud-init-output.log')].logStreamName" --output text | tr '\t' '\n' | while read -r s; do [ -n "$s" ] && aws logs delete-log-stream --log-group-name "$LOG_GROUP" --log-stream-name "$s"; done
+   ```
+   The system log group is retained when a stack is deleted. If you deleted earlier stacks, find their `<stack>-AsgSystemLogGroup-*` log groups and delete those streams (or the whole log group) too. Also remove any copies made from this log group: subscription filter destinations, S3 exports, or a SIEM.
+5. Optionally, review CloudTrail for use of the old access key ID outside your instance (S3 and SES calls from unexpected source IPs).
+
 # 1.5.1
 
 * Fix: a new stack could intermittently fail on first boot (Discourse could not reach Redis, so `./launcher bootstrap app` failed and the site returned HTTP 502, or the stack rolled back). The Redis address was sometimes passed to the instance before the Redis cluster had one. The instance now looks up the Redis endpoint when it boots and waits up to 5 minutes for the cluster to be available.
