@@ -9,7 +9,10 @@ systemctl start amazon-cloudwatch-agent
 # reprovision if access key is rotated
 # access key serial: ${SesInstanceUserAccessKeySerial}
 
+# Secrets read below are written to root-only files: /opt/oe/patterns is 0700
+# and the secret JSON files are 0600.
 mkdir -p /opt/oe/patterns
+chmod 700 /opt/oe/patterns
 
 # efs
 mkdir /mnt/efs
@@ -31,32 +34,46 @@ fi
 DB_SECRET_ARN="${DbSecretArn}"
 echo $DB_SECRET_ARN > /opt/oe/patterns/db-secret-arn.txt
 
-aws secretsmanager get-secret-value \
-    --secret-id "$DB_SECRET_ARN" \
-    --query SecretString \
-| jq -r > /opt/oe/patterns/db-secret.json
+(
+    umask 077
+    aws secretsmanager get-secret-value \
+        --secret-id "$DB_SECRET_ARN" \
+        --query SecretString \
+    | jq -r > /opt/oe/patterns/db-secret.json
+)
+chmod 600 /opt/oe/patterns/db-secret.json
 
-export DB_PASSWORD=$(cat /opt/oe/patterns/db-secret.json | jq -r .password)
-export DB_USERNAME=$(cat /opt/oe/patterns/db-secret.json | jq -r .username)
+# Values that go into app.yml are JSON strings (jq without -r). A JSON string is
+# a valid YAML double-quoted scalar, so no secret value can change the YAML
+# structure. If an env value parses as a mapping, the launcher takes its
+# "YAML syntax error" path, which echoes every env entry, secrets included.
+export DB_PASSWORD=$(jq .password /opt/oe/patterns/db-secret.json)
+export DB_USERNAME=$(jq .username /opt/oe/patterns/db-secret.json)
 
 # Instance secret
 INSTANCE_SECRET_ARN="${InstanceSecretArn}"
 echo $INSTANCE_SECRET_ARN > /opt/oe/patterns/instance-secret-arn.txt
 
-aws secretsmanager get-secret-value \
-    --secret-id "$INSTANCE_SECRET_ARN" \
-    --query SecretString \
-| jq -r > /opt/oe/patterns/instance-secret.json
+(
+    umask 077
+    aws secretsmanager get-secret-value \
+        --secret-id "$INSTANCE_SECRET_ARN" \
+        --query SecretString \
+    | jq -r > /opt/oe/patterns/instance-secret.json
+)
+chmod 600 /opt/oe/patterns/instance-secret.json
 
 export DISCOURSE_SMTP_ADDRESS="email-smtp.${AWS::Region}.amazonaws.com"
-export DISCOURSE_SMTP_USER_NAME=$(cat /opt/oe/patterns/instance-secret.json | jq -r .access_key_id)
-export DISCOURSE_SMTP_PASSWORD=$(cat /opt/oe/patterns/instance-secret.json | jq -r .smtp_password)
-export ACCESS_KEY_ID=$(cat /opt/oe/patterns/instance-secret.json | jq -r .access_key_id)
-export SECRET_ACCESS_KEY=$(cat /opt/oe/patterns/instance-secret.json | jq -r .secret_access_key)
+export DISCOURSE_SMTP_USER_NAME=$(jq .access_key_id /opt/oe/patterns/instance-secret.json)
+export DISCOURSE_SMTP_PASSWORD=$(jq .smtp_password /opt/oe/patterns/instance-secret.json)
+export ACCESS_KEY_ID=$(jq .access_key_id /opt/oe/patterns/instance-secret.json)
+export SECRET_ACCESS_KEY=$(jq .secret_access_key /opt/oe/patterns/instance-secret.json)
 
 # sets REDIS_HOST / REDIS_PORT; the unquoted heredoc below expands them at boot
 # REDIS_ENDPOINT_WAIT
 
+# app.yml holds the secrets: create it, and the plugin step's temp.yml, root-only
+umask 077
 cat <<EOF > /var/discourse/containers/app.yml
 templates:
   - "templates/web.template.yml"
@@ -117,7 +134,7 @@ env:
   DISCOURSE_SMTP_ADDRESS: $DISCOURSE_SMTP_ADDRESS
   DISCOURSE_SMTP_PORT: 587
   DISCOURSE_SMTP_USER_NAME: $DISCOURSE_SMTP_USER_NAME
-  DISCOURSE_SMTP_PASSWORD: "$DISCOURSE_SMTP_PASSWORD"
+  DISCOURSE_SMTP_PASSWORD: $DISCOURSE_SMTP_PASSWORD
   #DISCOURSE_SMTP_ENABLE_START_TLS: true           # (optional, default true)
   DISCOURSE_SMTP_DOMAIN: ${HostedZoneName}
   DISCOURSE_NOTIFICATION_EMAIL: no-reply@${HostedZoneName}
@@ -165,7 +182,6 @@ run:
   - exec: rails r "SiteSetting.force_https=true"
   - exec: echo "End of custom commands"
 EOF
-chmod o-rwx /var/discourse/containers/app.yml
 
 PLUGIN_COMMANDS_LIST="${PluginCommandsList}"
 if [ -n "$PLUGIN_COMMANDS_LIST" ]; then
@@ -179,6 +195,8 @@ if [ -n "$PLUGIN_COMMANDS_LIST" ]; then
         next
     }1' app.yml > temp.yml && mv temp.yml app.yml
 fi
+chmod 600 /var/discourse/containers/app.yml
+umask 022
 cd /var/discourse
 existing=`docker ps -a | awk '{ print $1, $(NF) }' | grep " app$" | awk '{ print $1 }'`
 if [ ! -z $existing ]; then
@@ -196,7 +214,16 @@ if [ ! -z $existing ]; then
         docker rm app
     )
 fi
-./launcher start app
-
+# `./launcher start` runs `set -x` before its `docker run`, so its output holds
+# every app.yml env entry (DB password, S3 keys, SMTP credentials). cloud-init
+# copies user data output to /var/log/cloud-init-output.log, which the
+# CloudWatch agent ships to the system log group, so send the launcher's output
+# to a root-only local file that is not shipped.
+LAUNCHER_START_LOG=/var/log/discourse-launcher-start.log
+(umask 077; touch "$LAUNCHER_START_LOG")
+chown root:root "$LAUNCHER_START_LOG"
+chmod 600 "$LAUNCHER_START_LOG"
+./launcher start app >> "$LAUNCHER_START_LOG" 2>&1
 success=$?
+echo "./launcher start app exited with code $success (output in $LAUNCHER_START_LOG, not shipped to CloudWatch Logs)"
 cfn-signal --exit-code $success --stack ${AWS::StackName} --resource Asg --region ${AWS::Region}

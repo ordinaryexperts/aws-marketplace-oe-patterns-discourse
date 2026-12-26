@@ -163,7 +163,7 @@ EC2 instances run `cdk/discourse/user_data.sh` on boot, which:
 - Looks up the Redis endpoint with `describe-cache-clusters` (the `# REDIS_ENDPOINT_WAIT` placeholder, replaced at synth by cdk-common's `redis.wait_for_endpoint_user_data()`), then writes `DISCOURSE_REDIS_HOST: $REDIS_HOST` into `app.yml`. Don't pass `RedisEndpoint.Address` through `user_data_variables`: CloudFormation releases dependents of a CacheCluster before it has an endpoint, so the GetAtt can resolve empty (fixed in 1.5.1).
 - Configures Discourse with environment variables
 - Runs plugin installation commands
-- Starts Discourse services
+- Starts Discourse services. `./launcher start app` output goes to `/var/log/discourse-launcher-start.log` (0600 root, not in the CloudWatch agent config), never to the user data output: the launcher `set -x`-traces its `docker run`, which includes every app.yml env value, and `/var/log/cloud-init-output.log` is shipped to CloudWatch Logs (fixed in 1.5.2). Write secret values into app.yml as JSON strings (`jq .key`, not `jq -r`), and keep secret files root-only. The unit tests check all of this.
 
 ### Key Parameters
 
@@ -211,7 +211,7 @@ Tests run on:
 Defined in `cdk/requirements.txt`:
 - `aws-cdk-lib==2.225.0`
 - `constructs>=10.0.0,<11.0.0`
-- `oe-patterns-cdk-common@4.8.0` (from GitHub)
+- `oe-patterns-cdk-common@4.9.0` (from GitHub)
 
 ### Docker Base Image
 `ordinaryexperts/aws-marketplace-patterns-devenv:2.8.7`
