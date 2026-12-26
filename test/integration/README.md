@@ -6,7 +6,7 @@ Integration tests for the Discourse AWS Marketplace pattern. They validate infra
 
 ### Level 1 — Health (`test_health.py::TestDiscourseHealth`)
 - HTTPS accessibility
-- `/srv/status` ALB health endpoint (200 OK with empty body — patched in `packer/ubuntu_2404_appinstall.sh`)
+- `/srv/status` ALB health endpoint (200 OK with empty body — patched in `packer/debian_13_appinstall.sh`)
 - `/about.json` returns the expected Discourse version
 - Response time
 - SSL certificate validity (ACM cert via ALB)

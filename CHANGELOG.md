@@ -1,5 +1,18 @@
 # Unreleased
 
+# 1.6.0
+
+* Base image is now Debian 13 (trixie) instead of Ubuntu 24.04: Debian provides free security updates for its full package set, where Ubuntu LTS puts many fixes behind Ubuntu Pro. Discourse itself runs in the upstream `discourse/base` container, so the forum is unaffected by the host OS
+* The default SSH user is now `admin` (was `ubuntu`). Update any SSH scripts or key-pair access that log in as `ubuntu`; Session Manager access is unchanged
+* Docker Engine is now installed from Docker's official Debian apt repository (`docker-ce`, `docker-ce-cli`, `containerd.io`; the unused Compose and Buildx plugins are no longer installed)
+* Upgrade Discourse to v2026.7.8 (was v2026.7.7), the latest patch of the v2026.7 extended-support release (ESR), supported until 2027-03-30. It is a security release with about 90 backported fixes. The pattern stays on the ESR line: v2026.12 is a regular monthly release that reaches end of life on 2027-02-23, before v2026.7, and the next ESR, v2027.1, is due 2027-01-26
+  * Discourse now uses libvips as its only image processor, and no longer processes HEIC/HEIF images on the server
+  * Updating the stack creates a new Auto Scaling group whose instance builds the new Discourse container (`./launcher bootstrap app`, about 20-30 minutes) and runs the database migrations, while the old instance keeps serving the site. CloudFormation removes the old group once the new instance is up. The database migrations can't be undone by a rollback, so take an Aurora snapshot (or a Discourse backup) before you update
+* discourse_docker is pinned to 5c4749e with base image `discourse/base:2.0.20261218-2347` (was `2.0.20260726-0220`). The new base image runs Node 26 and no longer includes ImageMagick or libheif. If you install third-party plugins through `PluginCommandsList`, check that they don't call ImageMagick (`convert`/`magick`) before you update
+* Upgrade oe-patterns-cdk-common 4.9.0 -> 4.11.0 (no change to this stack's resources)
+* Shared provisioning scripts 1.12.0 -> 1.13.0
+* Bump versioned AMI parameter to `AsgAmiIdv160`
+
 # 1.5.2
 
 * Security fix: credentials were written to CloudWatch Logs. On first boot the instance ran `./launcher start app`, which prints its full `docker run` command line (the upstream launcher runs `set -x` first), including every environment entry in `app.yml`. That put these values in plain text in `/var/log/cloud-init-output.log`, which the CloudWatch agent ships to the stack's system log group (`<stack>-AsgSystemLogGroup-*`, log streams named `<instance-id>-/var/log/cloud-init-output.log`, kept for 2 years before this release and retained after stack deletion):
