@@ -117,7 +117,7 @@ def test_launch_template_depends_on_db_and_redis_completing_first(template):
 # the system log group.
 
 LAUNCHER_START_LOG = "/var/log/discourse-launcher-start.log"
-PACKER_APPINSTALL = Path(__file__).resolve().parents[3] / "packer" / "ubuntu_2404_appinstall.sh"
+PACKER_APPINSTALL = Path(__file__).resolve().parents[3] / "packer" / "debian_13_appinstall.sh"
 
 
 def _cloudwatch_agent_file_paths():
@@ -217,3 +217,65 @@ def test_system_log_group_keeps_events_90_days(template):
     log_groups = template.find_resources("AWS::Logs::LogGroup")
     assert log_groups["AsgSystemLogGroup"]["Properties"]["RetentionInDays"] == 90
     assert log_groups["AsgAppLogGroup"]["Properties"]["RetentionInDays"] == 731
+
+
+# --- Debian 13 AMI (1.6.0) ---
+
+PACKER_DIR = Path(__file__).resolve().parents[3] / "packer"
+
+
+def _ami_builder():
+    return json.loads((PACKER_DIR / "ami.json").read_text())["builders"][0]
+
+
+def test_ami_builds_from_official_debian_13_image():
+    builder = _ami_builder()
+    assert builder["source_ami_filter"]["owners"] == ["136693071363"]
+    assert builder["source_ami_filter"]["filters"]["name"] == "debian-13-amd64-*"
+    assert builder["ssh_username"] == "admin"
+
+
+def test_ami_root_volume_is_debian_root_device_and_at_least_40gb():
+    (mapping,) = _ami_builder()["launch_block_device_mappings"]
+    # Debian's AMIs use /dev/xvda as the root device; mapping /dev/sda1 would
+    # add a second, unused volume and leave the root disk at its 8GB default.
+    assert mapping["device_name"] == "/dev/xvda"
+    assert mapping["volume_size"] >= 40
+
+
+def test_ami_provisions_with_debian_scripts_from_utilities_1_13_0():
+    ami = json.loads((PACKER_DIR / "ami.json").read_text())
+    assert ami["provisioners"][0]["script"] == "./packer/debian_13_appinstall.sh"
+    script = PACKER_APPINSTALL.read_text()
+    assert re.search(r"^set -eux$", script, re.M)
+    assert re.search(r"^SCRIPT_VERSION=1\.13\.0$", script, re.M)
+    assert "SCRIPT_PREINSTALL=debian_13_preinstall.sh" in script
+    assert "SCRIPT_POSTINSTALL=debian_13_postinstall.sh" in script
+    assert "--install-efs-utils" in script
+    # -f: a 404 page must fail the build, not be saved and executed
+    assert script.count('curl -fO "https://raw.githubusercontent.com/ordinaryexperts/aws-marketplace-utilities/') == 2
+
+
+def test_docker_comes_from_dockers_debian_repository():
+    script = PACKER_APPINSTALL.read_text()
+    assert "URIs: https://download.docker.com/linux/debian" in script
+    assert "download.docker.com/linux/ubuntu" not in script
+    assert "get.docker.com" not in script
+    assert "docker-ce docker-ce-cli containerd.io" in script
+
+
+def test_prepulled_base_image_is_the_one_the_pinned_launcher_bootstraps():
+    script = PACKER_APPINSTALL.read_text()
+    image = re.search(r"^DISCOURSE_BASE_IMAGE=(discourse/base:\S+)$", script, re.M).group(1)
+    assert re.search(r"^DISCOURSE_DOCKER_COMMIT=[0-9a-f]{7,40}\b", script, re.M)
+    assert 'git checkout "$DISCOURSE_DOCKER_COMMIT"' in script
+    # the build fails if the pinned commit's web.template.yml names another image
+    assert "TEMPLATE_BASE_IMAGE=$(sed -n 's/^base_image: *//p' templates/web.template.yml)" in script
+    assert '"$TEMPLATE_BASE_IMAGE" != "$DISCOURSE_BASE_IMAGE"' in script
+    assert 'docker pull "$DISCOURSE_BASE_IMAGE"' in script
+    assert image == "discourse/base:2.0.20261218-2347"
+
+
+def test_discourse_is_pinned_to_the_v2026_7_esr_patch(template):
+    user_data, _ = _launch_template_user_data_sub(template)
+    assert re.search(r"^  version: v2026\.7\.8$", user_data, re.M)

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This is an AWS Marketplace pattern that deploys a production-ready Discourse instance using CloudFormation/CDK. The project consists of:
 
-1. **Custom AMI** built with Packer (Ubuntu 24.04 with Discourse pre-installed)
+1. **Custom AMI** built with Packer (Debian 13 "trixie" with Docker and discourse_docker pre-installed; SSH user `admin`)
 2. **CDK Infrastructure** (Python) that synthesizes to CloudFormation templates
 3. **Product Listing Framework (PLF)** configuration for AWS Marketplace publishing
 
@@ -18,12 +18,12 @@ For upgrading the upstream Discourse version, follow the process in [aws-marketp
 
 ### Discourse-specific upgrade notes
 
-Discourse runs inside `discourse/base` Docker containers managed by the upstream `discourse_docker` tooling. The `discourse/base` image version must be specified in **two** places inside `packer/ubuntu_2404_appinstall.sh`:
+Discourse runs inside `discourse/base` Docker containers managed by the upstream `discourse_docker` tooling. `packer/debian_13_appinstall.sh` pins two values that must agree:
 
-1. `git checkout <sha>` — pins the `discourse_docker` repo to a specific commit. The `launcher` script at that commit has a hardcoded `image="discourse/base:<version>"` default that dictates which image the runtime `./launcher bootstrap app` pulls. Find the right commit by browsing [discourse_docker launcher history](https://github.com/discourse/discourse_docker/commits/main/launcher) — recent ones have messages like "Bump default base image to 2.0.XXXXXXXX-XXXX".
-2. `docker pull discourse/base:<version>` — pre-pulls the **same** image version into the AMI so `./launcher bootstrap app` doesn't re-download at instance boot.
+1. `DISCOURSE_DOCKER_COMMIT` — the `discourse_docker` commit checked out to `/var/discourse`. Since discourse_docker 4763419 (2026-11-02) the launcher has no hardcoded `image=`: it reads the `base_image:` line of `templates/web.template.yml`, and `./launcher bootstrap app` builds from that image. Pick the commit from [discourse_docker history](https://github.com/discourse/discourse_docker/commits/main/templates/web.template.yml) ("Bump default base image to ...").
+2. `DISCOURSE_BASE_IMAGE` — the `discourse/base` tag pre-pulled into the AMI so bootstrap doesn't download it at instance boot.
 
-**Both values must reference the same `discourse/base` tag.** Otherwise the AMI pre-pulls image A but the runtime launcher pulls image B from Docker Hub, doubling disk usage and running a different version.
+The build fails if the pinned commit's `web.template.yml` names a different image, so a mismatch can't ship (it would double the disk use and run a different base).
 
 > **Do not try to override via `base_image:` in `cdk/discourse/user_data.sh`'s generated `app.yml`** — adding `base_image:` at the top of app.yml interacted oddly with the YAML merge done by `launcher`. The git-checkout-pin + pre-pull approach works reliably.
 
@@ -49,7 +49,7 @@ if ($http_host != ${DISCOURSE_HOSTNAME}) {
 
 The ALB target group health check sends requests with `Host: <target-ip>`, which doesn't match, so `/srv/status` returns 301 instead of 200 and the target group marks the instance unhealthy.
 
-The packer script patches this with a pattern-based `sed` that inserts a nested exception for `/srv/status`:
+The packer script patches this with a pattern-based `sed` (and checks that the line landed) that inserts a nested exception for `/srv/status`:
 
 ```bash
 sed -i '/rewrite.*permanent/i\        if (\$request_uri = "/srv/status") { return 200; }' \
@@ -58,14 +58,14 @@ sed -i '/rewrite.*permanent/i\        if (\$request_uri = "/srv/status") { retur
 
 **Why pattern-based (not line-number-based):** The old `sed -i '39,41c...'` approach broke when upstream refactored the template in May 2025 (PR #959, "nginx config outlets"). A pattern match on `rewrite.*permanent` survives line renumbering.
 
-### Pin `version:` in app.yml to a real Discourse tag
+### Pin `version:` in app.yml to a real Discourse tag (ESR line)
 
-The generated `app.yml` (via `cdk/discourse/user_data.sh`) sets `params.version: vXXXX.YY.Z` to pin Discourse to a specific release. Upgrades need two checks:
+The generated `app.yml` (via `cdk/discourse/user_data.sh`) sets `params.version: vXXXX.YY.Z` to pin Discourse to a specific release. The pattern tracks Discourse's extended-support release (ESR) line; see https://releases.discourse.org/ for which monthly release is the ESR and its end of life (v2026.7 is the ESR until 2027-03-30; v2027.1, due 2027-01-26, is the next). Changing `version:` takes effect on a stack update: the ASG uses `AutoScalingReplacingUpdate` (WillReplace), so CloudFormation creates a new ASG whose instance runs `./launcher bootstrap app` (which also runs the database migrations) while the old instance keeps serving, then deletes the old ASG after the new instance signals. No `./launcher rebuild app` is involved. Upgrades need two checks:
 
 1. **Tag must exist.** Discourse uses `vYEAR.MAJOR.MINOR` (e.g. `v2026.3.0`). The `-latest` suffix (e.g. `v2026.4.0-latest`) indicates a beta; don't pin to `-latest` tags. `gh api repos/discourse/discourse/tags?per_page=10` lists recent ones.
 2. **Tag must be compatible with the `discourse/base` image era.** Very old Discourse versions (e.g. `v3.4.2`) fail bootstrap against modern base images (yarn/pnpm mismatch, schema drift). Keep `version:` on a tag from around the same era as the `discourse/base` image tag.
 
-Root volume must be at least **40GB** in `packer/ami.json` (`volume_size`). The Discourse bootstrap combines the pre-pulled base image, a bootstrap-built app image, and log/cache data; 20GB is not enough and causes `./launcher bootstrap app` to fail with `less than 5GB of free space`.
+Root volume must be at least **40GB** in `packer/ami.json` (`volume_size`, on the Debian root device `/dev/xvda`). The Discourse bootstrap combines the pre-pulled base image, a bootstrap-built app image, and log/cache data; 20GB is not enough and causes `./launcher bootstrap app` to fail with `less than 5GB of free space`.
 
 The `Makefile` `deploy` target should NOT hardcode `VpcId` / `VpcPrivateSubnet*Id` / `VpcPublicSubnet*Id` unless those IDs correspond to a real VPC in `oe-patterns-dev`. Leaving them out lets the CDK stack create a fresh VPC on each deploy.
 
@@ -152,7 +152,7 @@ The main CDK stack (`cdk/discourse/discourse_stack.py`) uses reusable constructs
 
 ### AMI Configuration
 
-The AMI is built via Packer (`packer/ami.json`) using `packer/ubuntu_2404_appinstall.sh`. The AMI ID is hardcoded in `cdk/discourse/discourse_stack.py` and must be updated when building new AMIs.
+The AMI is built via Packer (`packer/ami.json`) using `packer/debian_13_appinstall.sh` on the official Debian 13 AMI (owner 136693071363, `debian-13-amd64-*`, root device `/dev/xvda`, SSH user `admin`). The shared aws-marketplace-utilities `debian_13_preinstall.sh` / `debian_13_postinstall.sh` (`SCRIPT_VERSION`) install the CloudWatch, SSM and EFS tooling. Docker Engine comes from Docker's official Debian apt repository (`docker-ce`, `docker-ce-cli`, `containerd.io`, plus `apparmor`; no Recommends). discourse_docker's launcher prereq checks (Docker >= 20.10, overlay2, kernel >= 4.4, disk, memory) do not check the host OS. The container's users have fixed uids in `discourse/base` (discourse 1000, www-data 33), so files on the EFS-backed `/var/discourse/shared` keep their ownership whatever the host OS. The AMI ID is hardcoded in `cdk/discourse/discourse_stack.py` and must be updated when building new AMIs.
 
 ### User Data
 
@@ -211,7 +211,7 @@ Tests run on:
 Defined in `cdk/requirements.txt`:
 - `aws-cdk-lib==2.225.0`
 - `constructs>=10.0.0,<11.0.0`
-- `oe-patterns-cdk-common@4.9.0` (from GitHub)
+- `oe-patterns-cdk-common@4.11.0` (from GitHub)
 
 ### Docker Base Image
 `ordinaryexperts/aws-marketplace-patterns-devenv:2.8.7`
