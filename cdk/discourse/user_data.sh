@@ -1,5 +1,15 @@
 #!/bin/bash
 
+# fail MSG: signal CloudFormation FAILURE and stop instead of running a broken instance
+fail() { echo "ERROR: $1"; cfn-signal --exit-code 1 --stack ${AWS::StackName} --resource Asg --region ${AWS::Region}; exit 1; }
+# need_keys FILE KEY...: fail unless the JSON in FILE has a value for each KEY (a failed
+# fetch leaves FILE empty, and jq -r turns a missing key into "null")
+need_keys() {
+    local f=$1; shift
+    jq -e '. as $o | all($ARGS.positional[]; (($o[.] // "") | tostring) != "")' "$f" --args "$@" >/dev/null \
+        || fail "$f has no value for one of: $*"
+}
+
 # aws cloudwatch
 sed -i 's/ASG_APP_LOG_GROUP_PLACEHOLDER/${AsgAppLogGroup}/g' /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
 sed -i 's/ASG_SYSTEM_LOG_GROUP_PLACEHOLDER/${AsgSystemLogGroup}/g' /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
@@ -18,6 +28,11 @@ chmod 700 /opt/oe/patterns
 mkdir /mnt/efs
 echo "${AppEfs}:/ /mnt/efs efs _netdev 0 0" >> /etc/fstab
 mount -a
+# retry for up to 5 minutes: a new mount target's DNS name can lag its creation
+for i in $(seq 30); do mountpoint -q /mnt/efs && break; sleep 10; mount /mnt/efs; done
+# /var/discourse/shared lives on EFS; without the mount it would be on this
+# instance's root volume, not shared, and lost with the instance
+mountpoint -q /mnt/efs || fail "EFS ${AppEfs} is not mounted on /mnt/efs"
 mkdir -p /mnt/efs/discourse/shared
 if [ -d /var/discourse/shared ] && [ ! -L /var/discourse/shared ]; then
     rm -rf /var/discourse/shared
@@ -42,6 +57,7 @@ echo $DB_SECRET_ARN > /opt/oe/patterns/db-secret-arn.txt
     | jq -r > /opt/oe/patterns/db-secret.json
 )
 chmod 600 /opt/oe/patterns/db-secret.json
+need_keys /opt/oe/patterns/db-secret.json username password
 
 # Values that go into app.yml are JSON strings (jq without -r). A JSON string is
 # a valid YAML double-quoted scalar, so no secret value can change the YAML
@@ -62,6 +78,7 @@ echo $INSTANCE_SECRET_ARN > /opt/oe/patterns/instance-secret-arn.txt
     | jq -r > /opt/oe/patterns/instance-secret.json
 )
 chmod 600 /opt/oe/patterns/instance-secret.json
+need_keys /opt/oe/patterns/instance-secret.json access_key_id secret_access_key smtp_password
 
 export DISCOURSE_SMTP_ADDRESS="email-smtp.${AWS::Region}.amazonaws.com"
 export DISCOURSE_SMTP_USER_NAME=$(jq .access_key_id /opt/oe/patterns/instance-secret.json)
@@ -206,7 +223,7 @@ if [ ! -z $existing ]; then
         docker stop -t 600 app
     )
 fi
-./launcher bootstrap app
+./launcher bootstrap app || fail "./launcher bootstrap app failed"
 if [ ! -z $existing ]; then
     echo "Removing old container"
     (

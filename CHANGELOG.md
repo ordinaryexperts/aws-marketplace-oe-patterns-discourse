@@ -1,5 +1,7 @@
 # Unreleased
 
+* Boot now fails (signals CloudFormation FAILURE) when EFS can't be mounted on `/mnt/efs` (retried for up to 5 minutes), when `./launcher bootstrap app` fails, or when the database or SES secret is missing or empty. Before, a failed EFS mount left `/var/discourse/shared` on the instance's root volume, and the boot went on to `launcher start` after a failed bootstrap.
+
 # 1.6.0
 
 * Base image is now Debian 13 (trixie) instead of Ubuntu 24.04: Debian provides free security updates for its full package set, where Ubuntu LTS puts many fixes behind Ubuntu Pro. Discourse itself runs in the upstream `discourse/base` container, so the forum is unaffected by the host OS
